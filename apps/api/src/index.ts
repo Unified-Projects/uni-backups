@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
-import { getApiToken, getCorsConfig } from "@uni-backups/shared/config";
+import { getApiToken, getConfig, getCorsConfig, inspectSftpHostKeyVerification } from "@uni-backups/shared/config";
 import { getRedisConnection, closeRedisConnections } from "@uni-backups/shared/redis";
 import { initScheduler, stopScheduler } from "./services/scheduler";
 import { authMiddleware } from "./security/auth";
@@ -91,6 +91,19 @@ async function init() {
     throw new Error(
       "UNI_BACKUPS_API_TOKEN or UNI_BACKUPS_API_TOKEN_FILE must be configured before starting the API"
     );
+  }
+
+  try {
+    for (const notice of inspectSftpHostKeyVerification(getConfig().storage)) {
+      if (notice.level === "warn") {
+        console.warn(`[API] ${notice.message}`);
+      } else {
+        console.log(`[API] ${notice.message}`);
+      }
+    }
+  } catch (error) {
+    console.error("[API] Failed to load configuration:", error);
+    process.exit(1);
   }
 
   try {

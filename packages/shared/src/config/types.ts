@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  findHostKeyForOtherHost,
+  isValidSshHost,
+  parseHostKeys,
+  SFTP_HOST_KEY_CONFLICT_MESSAGE,
+  SSH_OPTION_PATH_PATTERN,
+  SSH_USER_PATTERN,
+} from "./ssh-host-keys";
 
 export const StorageType = z.enum(["sftp", "s3", "rest", "local", "rclone"]);
 export type StorageType = z.infer<typeof StorageType>;
@@ -11,14 +19,37 @@ const ResticStorageMixin = z.object({
 
 export const SftpStorageSchema = z.object({
   type: z.literal("sftp"),
-  host: z.string(),
+  host: z
+    .string()
+    .refine(isValidSshHost, "host must be a DNS host name, an IPv4 address or an IPv6 address without brackets"),
   port: z.number().default(22),
-  user: z.string(),
+  user: z
+    .string()
+    .regex(
+      SSH_USER_PATTERN,
+      "user must not start with \"-\" or contain whitespace, control characters, quotes, backslashes or \"@\""
+    ),
   password: z.string().optional(),
   password_file: z.string().optional(),
   key_file: z.string().optional(),
   path: z.string().default("/"),
-}).merge(ResticStorageMixin);
+  // One or more OpenSSH public key lines for the server; written to a private known_hosts file
+  host_key: z
+    .string()
+    .superRefine((value, ctx) => {
+      const parsed = parseHostKeys(value);
+      if (!parsed.ok) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: parsed.error });
+      }
+    })
+    .optional(),
+  // Path to an OpenSSH known_hosts file mounted into the container
+  known_hosts_file: z
+    .string()
+    .min(1)
+    .regex(SSH_OPTION_PATH_PATTERN, "known_hosts_file must be a path without spaces, quotes or backslashes")
+    .optional(),
+}).merge(ResticStorageMixin).strict();
 
 export const S3StorageSchema = z.object({
   type: z.literal("s3"),
@@ -53,13 +84,33 @@ export const RCloneStorageSchema = z.object({
   config: z.record(z.string(), z.string()).optional(),
 }).merge(ResticStorageMixin);
 
-export const StorageConfigSchema = z.discriminatedUnion("type", [
-  SftpStorageSchema,
-  S3StorageSchema,
-  RestStorageSchema,
-  LocalStorageSchema,
-  RCloneStorageSchema,
-]);
+export const StorageConfigSchema = z
+  .discriminatedUnion("type", [
+    SftpStorageSchema,
+    S3StorageSchema,
+    RestStorageSchema,
+    LocalStorageSchema,
+    RCloneStorageSchema,
+  ])
+  .superRefine((storage, ctx) => {
+    if (storage.type !== "sftp" || storage.host_key === undefined) {
+      return;
+    }
+
+    if (storage.known_hosts_file !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["known_hosts_file"],
+        message: SFTP_HOST_KEY_CONFLICT_MESSAGE,
+      });
+    }
+
+    const parsed = parseHostKeys(storage.host_key);
+    const otherHost = parsed.ok ? findHostKeyForOtherHost(parsed.keys, storage.host, storage.port) : undefined;
+    if (otherHost !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["host_key"], message: otherHost });
+    }
+  });
 
 export type StorageConfig = z.infer<typeof StorageConfigSchema>;
 export type SftpStorage = z.infer<typeof SftpStorageSchema>;

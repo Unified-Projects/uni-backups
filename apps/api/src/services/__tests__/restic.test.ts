@@ -251,6 +251,53 @@ describe("restic service", () => {
       expect(env.__SFTP_PASSWORD).toBe("secret-password");
     });
 
+    it("disables host key checking for SFTP when no host key is pinned", () => {
+      const storage: StorageConfig = {
+        type: "sftp",
+        host: "u123456.your-storagebox.de",
+        port: 23,
+        user: "u123456",
+        path: "/backups",
+      };
+
+      const env = buildResticEnv(storage, "restic-password");
+      expect(env.__SFTP_COMMAND).toBe(
+        "ssh -p 23 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null u123456@u123456.your-storagebox.de -s sftp"
+      );
+    });
+
+    it("enforces SFTP host key checking against known_hosts_file", () => {
+      const storage: StorageConfig = {
+        type: "sftp",
+        host: "u123456.your-storagebox.de",
+        port: 23,
+        user: "u123456",
+        path: "/backups",
+        password: "secret-password",
+        known_hosts_file: "/run/secrets/storagebox_known_hosts",
+      };
+
+      const env = buildResticEnv(storage, "restic-password");
+      expect(env.__SFTP_COMMAND).toBe(
+        "ssh -p 23 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/run/secrets/storagebox_known_hosts " +
+          "-o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o UpdateHostKeys=no -o VerifyHostKeyDNS=no -o CheckHostIP=no u123456@u123456.your-storagebox.de -s sftp"
+      );
+      expect(env.__SFTP_PASSWORD).toBe("secret-password");
+    });
+
+    it("rejects an invalid SFTP host_key", () => {
+      const storage: StorageConfig = {
+        type: "sftp",
+        host: "u123456.your-storagebox.de",
+        port: 23,
+        user: "u123456",
+        path: "/backups",
+        host_key: "SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM",
+      };
+
+      expect(() => buildResticEnv(storage, "restic-password")).toThrow(/is a fingerprint/);
+    });
+
     it("sets REST credentials for REST storage with auth", () => {
       const storage: StorageConfig = {
         type: "rest",

@@ -834,4 +834,31 @@ describe("SFTP Storage Backend Integration Tests", () => {
       expect(restoredContent.equals(largeContent)).toBe(true);
     }, TEST_TIMEOUT);
   });
+
+  describe("host key verification", () => {
+    // An ED25519 key generated for tests; the SFTP server never presents it.
+    const UNRELATED_HOST_KEY =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDrGmNsZoopunL77Xjju8BBzpppUVTuOib8gvnYmd4im";
+
+    it("connects when host_key matches the server's key", async () => {
+      const { stdout } = await execAsync(`ssh-keyscan -p ${SFTP_PORT} -t ed25519 ${SFTP_HOST}`, {
+        timeout: 15000,
+      });
+      expect(stdout).toContain("ssh-ed25519");
+
+      const pinned: SftpStorage = { ...sftpStorage, host_key: stdout };
+      const result = await restic.initRepo(pinned, getUniqueRepoName("pinned-host-key"), RESTIC_PASSWORD);
+
+      expect(result.success).toBe(true);
+      expect(result.alreadyExists).toBeUndefined();
+    }, TEST_TIMEOUT);
+
+    it("refuses to connect when host_key does not match the server's key", async () => {
+      const pinned: SftpStorage = { ...sftpStorage, host_key: UNRELATED_HOST_KEY };
+      const result = await restic.initRepo(pinned, getUniqueRepoName("wrong-host-key"), RESTIC_PASSWORD);
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain("Host key verification failed");
+    }, TEST_TIMEOUT);
+  });
 });

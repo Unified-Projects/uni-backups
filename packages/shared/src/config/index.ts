@@ -47,6 +47,25 @@ export {
 } from "./types";
 
 export {
+  SSH_HOST_KEY_TYPES,
+  SFTP_HOST_KEY_CONFLICT_MESSAGE,
+  parseHostKeys,
+  sshKeyFingerprint,
+  knownHostsHostPattern,
+  knownHostsHasEntryFor,
+  formatKnownHostsEntries,
+} from "./ssh-host-keys";
+export type { SshHostKey, SshHostKeyType, HostKeyParseResult } from "./ssh-host-keys";
+
+export {
+  buildSftpCommand,
+  getSftpHostKeyVerification,
+  inspectSftpHostKeyVerification,
+  writePinnedKnownHostsFile,
+} from "./sftp-command";
+export type { SftpHostKeyVerification, SftpCommandOptions, SftpHostKeyNotice } from "./sftp-command";
+
+export {
   loadConfig,
   getConfig,
   resetConfigCache,

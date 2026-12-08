@@ -5,7 +5,7 @@ import { HeartbeatService } from "./services/heartbeat";
 import { JobProcessor } from "./services/processor";
 import { HealthChecker } from "./services/health-checker";
 import { FencingService } from "./services/fencing";
-import { loadConfig } from "@uni-backups/shared/config";
+import { inspectSftpHostKeyVerification, loadConfig } from "@uni-backups/shared/config";
 import { getRedisConnection, closeRedisConnections } from "@uni-backups/shared/redis";
 
 let heartbeatService: HeartbeatService | null = null;
@@ -87,8 +87,15 @@ async function main() {
   console.log(`[Worker] Worker Groups: ${workerConfig.groups.join(", ")}`);
 
   try {
-    loadConfig();
+    const runtimeConfig = loadConfig();
     console.log(`[Worker] Configuration loaded`);
+    for (const notice of inspectSftpHostKeyVerification(runtimeConfig.storage)) {
+      if (notice.level === "warn") {
+        console.warn(`[Worker] ${notice.message}`);
+      } else {
+        console.log(`[Worker] ${notice.message}`);
+      }
+    }
   } catch (error) {
     console.error(`[Worker] Failed to load configuration:`, error);
     process.exit(1);

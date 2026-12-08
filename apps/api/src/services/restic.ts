@@ -3,7 +3,7 @@ import { mkdirSync, existsSync } from "fs";
 import { resolve, sep } from "path";
 import type { StorageConfig, Retention } from "@uni-backups/shared/config";
 import { RepoNameSchema } from "@uni-backups/shared/config";
-import { getResticCacheDir, getTempDir } from "@uni-backups/shared/config";
+import { buildSftpCommand, getResticCacheDir, getTempDir } from "@uni-backups/shared/config";
 
 export interface ResticSnapshot {
   id: string;
@@ -105,15 +105,7 @@ export function buildResticEnv(
 
   switch (storage.type) {
     case "sftp":
-      const sshPort = storage.port || 22;
-      let sshCmd = `ssh -p ${sshPort} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null`;
-
-      if (storage.key_file) {
-        sshCmd += ` -i '${storage.key_file}'`;
-      }
-
-      sshCmd += ` ${storage.user}@${storage.host} -s sftp`;
-      env.__SFTP_COMMAND = sshCmd;
+      env.__SFTP_COMMAND = buildSftpCommand(storage, { tempDir: getTempDir() });
 
       // If password authentication, we need to use sshpass
       if (storage.password && !storage.key_file) {
