@@ -295,7 +295,7 @@ describe("Restic Service", () => {
 
       expect(env.__SFTP_COMMAND).toBe(
         "ssh -p 23 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/run/secrets/storagebox_known_hosts " +
-          "-o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no " +
+          "-o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o UpdateHostKeys=no -o VerifyHostKeyDNS=no -o CheckHostIP=no " +
           "-i '/run/secrets/id_ed25519' u123456@u123456.your-storagebox.de -s sftp"
       );
       expect(env.__SFTP_COMMAND).not.toContain("StrictHostKeyChecking=no");

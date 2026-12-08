@@ -280,7 +280,7 @@ describe("restic service", () => {
       const env = buildResticEnv(storage, "restic-password");
       expect(env.__SFTP_COMMAND).toBe(
         "ssh -p 23 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/run/secrets/storagebox_known_hosts " +
-          "-o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no u123456@u123456.your-storagebox.de -s sftp"
+          "-o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o UpdateHostKeys=no -o VerifyHostKeyDNS=no -o CheckHostIP=no u123456@u123456.your-storagebox.de -s sftp"
       );
       expect(env.__SFTP_PASSWORD).toBe("secret-password");
     });

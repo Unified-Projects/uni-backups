@@ -102,7 +102,8 @@ async function init() {
       }
     }
   } catch (error) {
-    console.error("[API] SFTP host key configuration is invalid:", error);
+    console.error("[API] Failed to load configuration:", error);
+    process.exit(1);
   }
 
   try {

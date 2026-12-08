@@ -1,14 +1,17 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { createHash, randomBytes } from "crypto";
 import { posix } from "path";
 import type { SftpStorage, StorageConfig } from "./types";
 import {
+  findHostKeyForOtherHost,
   formatKnownHostsEntries,
+  isValidSshHost,
   knownHostsHasEntryFor,
   knownHostsHostPattern,
   parseHostKeys,
   SFTP_HOST_KEY_CONFLICT_MESSAGE,
   SSH_OPTION_PATH_PATTERN,
+  SSH_USER_PATTERN,
   type SshHostKey,
 } from "./ssh-host-keys";
 
@@ -42,6 +45,10 @@ export function getSftpHostKeyVerification(storage: SftpStorage): SftpHostKeyVer
     if (!parsed.ok) {
       throw new Error(parsed.error);
     }
+    const otherHost = findHostKeyForOtherHost(parsed.keys, storage.host, sftpPort(storage));
+    if (otherHost !== undefined) {
+      throw new Error(otherHost);
+    }
     return { mode: "host-key", keys: parsed.keys };
   }
 
@@ -56,6 +63,26 @@ export function getSftpHostKeyVerification(storage: SftpStorage): SftpHostKeyVer
 }
 
 /**
+ * Creates the directory if needed and checks that it is a real directory, not a symlink,
+ * owned by the current user (where the platform reports uids), before restricting it to 0700.
+ */
+function ensurePrivateDirectory(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+  const stats = lstatSync(dir);
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error(`Refusing to write known_hosts files to ${dir}: it is not a directory`);
+  }
+
+  const uid = process.getuid?.();
+  if (uid !== undefined && stats.uid !== uid) {
+    throw new Error(`Refusing to write known_hosts files to ${dir}: it is owned by uid ${stats.uid}, not ${uid}`);
+  }
+
+  chmodSync(dir, 0o700);
+}
+
+/**
  * Writes a known_hosts file holding only the pinned keys for this storage's host and port,
  * readable by the current user alone. The file name is derived from its content, so
  * concurrent callers with the same pin share one file, and it is replaced atomically.
@@ -67,17 +94,17 @@ export function writePinnedKnownHostsFile(
 ): string {
   const content = formatKnownHostsEntries(storage.host, sftpPort(storage), keys);
   const dir = posix.join(tempDir, "ssh");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
+
+  if (!SSH_OPTION_PATH_PATTERN.test(dir)) {
+    throw new Error(
+      `Cannot pass known_hosts files under "${dir}" to ssh; set UNI_BACKUPS_TEMP_DIR to a path without spaces, quotes or backslashes`
+    );
+  }
+
+  ensurePrivateDirectory(dir);
 
   const digest = createHash("sha256").update(content).digest("hex").slice(0, 16);
   const filePath = posix.join(dir, `known_hosts-${digest}`);
-
-  if (!SSH_OPTION_PATH_PATTERN.test(filePath)) {
-    throw new Error(
-      `Cannot pass the generated known_hosts path "${filePath}" to ssh; set UNI_BACKUPS_TEMP_DIR to a path without spaces or quote characters`
-    );
-  }
 
   if (existsSync(filePath) && readFileSync(filePath, "utf-8") === content) {
     chmodSync(filePath, 0o600);
@@ -96,7 +123,10 @@ function strictHostKeyOptions(knownHostsFile: string): string[] {
     "-o StrictHostKeyChecking=yes",
     `-o UserKnownHostsFile=${knownHostsFile}`,
     "-o GlobalKnownHostsFile=/dev/null",
+    "-o KnownHostsCommand=none",
     "-o UpdateHostKeys=no",
+    "-o VerifyHostKeyDNS=no",
+    "-o CheckHostIP=no",
   ];
 }
 
@@ -107,6 +137,13 @@ function strictHostKeyOptions(knownHostsFile: string): string[] {
  * ssh accepts any host key, which leaves the connection open to interception.
  */
 export function buildSftpCommand(storage: SftpStorage, options: SftpCommandOptions): string {
+  if (!isValidSshHost(storage.host)) {
+    throw new Error(`SFTP host "${storage.host}" is not a valid host name or IP address`);
+  }
+  if (!SSH_USER_PATTERN.test(storage.user)) {
+    throw new Error(`SFTP user "${storage.user}" cannot be passed to ssh safely`);
+  }
+
   const verification = getSftpHostKeyVerification(storage);
   const parts = ["ssh", `-p ${sftpPort(storage)}`];
 

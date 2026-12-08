@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "crypto";
+import { isIP } from "net";
 
 export const SSH_HOST_KEY_TYPES = [
   "ssh-ed25519",
@@ -19,6 +20,21 @@ export const SFTP_HOST_KEY_CONFLICT_MESSAGE =
  */
 export const SSH_OPTION_PATH_PATTERN = /^[^\s'"\\]+$/;
 
+const HOSTNAME_PATTERN =
+  /^(?=.{1,253}\.?$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/;
+
+/** A DNS host name, IPv4 address or IPv6 address without brackets. */
+export function isValidSshHost(host: string): boolean {
+  return isIP(host) !== 0 || HOSTNAME_PATTERN.test(host);
+}
+
+/**
+ * An SSH login name that ssh cannot read as an option and that restic's sftp.command
+ * splitter passes through intact: no leading "-", whitespace, control characters, quotes,
+ * backslashes or "@".
+ */
+export const SSH_USER_PATTERN = /^[^-\s\x00-\x1f\x7f'"\\@][^\s\x00-\x1f\x7f'"\\@]*$/;
+
 export type SshHostKeyType = (typeof SSH_HOST_KEY_TYPES)[number];
 
 export interface SshHostKey {
@@ -27,6 +43,8 @@ export interface SshHostKey {
   key: string;
   /** OpenSSH SHA256 fingerprint, e.g. `SHA256:XqON...`, as printed by `ssh-keygen -lf`. */
   fingerprint: string;
+  /** Host field of a known_hosts-style line (`[host]:23 ssh-ed25519 ...`), if the line had one. */
+  hostField?: string;
 }
 
 export type HostKeyParseResult =
@@ -65,10 +83,12 @@ function parseHostKeyLine(line: string, label: string): SshHostKey | string {
   const second = fields[1];
   let type: SshHostKeyType;
   let key: string | undefined;
+  let hostField: string | undefined;
   if (isHostKeyType(first)) {
     type = first;
     key = fields[1];
   } else if (isHostKeyType(second)) {
+    hostField = first;
     type = second;
     key = fields[2];
   } else {
@@ -101,13 +121,18 @@ function parseHostKeyLine(line: string, label: string): SshHostKey | string {
     return `${label} declares "${type}" but its key data is a "${embeddedType}" key`;
   }
 
-  return { type, key, fingerprint: sshKeyFingerprint(blob) };
+  const parsed: SshHostKey = { type, key, fingerprint: sshKeyFingerprint(blob) };
+  if (hostField !== undefined) {
+    parsed.hostField = hostField;
+  }
+  return parsed;
 }
 
 /**
  * Parses one or more OpenSSH public key lines. Each line may be a bare public key
  * (`ssh-ed25519 AAAA... comment`) or a line as printed by ssh-keyscan
- * (`[host]:23 ssh-ed25519 AAAA...`); any host field is discarded. Blank lines and
+ * (`[host]:23 ssh-ed25519 AAAA...`). Host fields are kept so that
+ * {@link findHostKeyForOtherHost} can check them against the storage. Blank lines and
  * `#` comments are ignored.
  */
 export function parseHostKeys(value: string): HostKeyParseResult {
@@ -182,14 +207,42 @@ function matchesHashedHost(hashedField: string, target: string): boolean {
 }
 
 /**
+ * Reports whether a known_hosts host field (plain, wildcard, negated or hashed) applies to
+ * the given host and port. On ports other than 22 OpenSSH looks up `[host]:port` and falls
+ * back to the bare host, so either form matches.
+ */
+export function knownHostsFieldMatches(hostField: string, host: string, port: number): boolean {
+  const targets = [knownHostsHostPattern(host, port), host].map((name) => name.toLowerCase());
+  return targets.some((target) =>
+    hostField.startsWith("|") ? matchesHashedHost(hostField, target) : matchesHostPatternList(hostField, target)
+  );
+}
+
+/**
+ * Returns an error for the first host_key line whose host field names a different host or
+ * port, so that a pasted known_hosts file cannot pin other hosts' keys to this storage.
+ */
+export function findHostKeyForOtherHost(
+  keys: readonly SshHostKey[],
+  host: string,
+  port: number
+): string | undefined {
+  for (const [index, key] of keys.entries()) {
+    if (key.hostField !== undefined && !knownHostsFieldMatches(key.hostField, host, port)) {
+      const label = keys.length === 1 ? "host_key" : `host_key line ${index + 1}`;
+      return `${label} is for "${key.hostField}", not ${knownHostsHostPattern(host, port)}; remove lines for other hosts`;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Reports whether a known_hosts file has a usable entry for the given host and port.
  * On ports other than 22 OpenSSH looks up `[host]:port` and falls back to the bare host,
  * so either form counts. Handles plain, wildcard, negated and hashed host fields, and
  * `@cert-authority` lines. `@revoked` lines never count as an entry.
  */
 export function knownHostsHasEntryFor(content: string, host: string, port: number): boolean {
-  const targets = [knownHostsHostPattern(host, port), host].map((name) => name.toLowerCase());
-
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line.length === 0 || line.startsWith("#")) {
@@ -209,12 +262,7 @@ export function knownHostsHasEntryFor(content: string, host: string, port: numbe
       continue;
     }
 
-    const field = hostField;
-    const matched = targets.some((target) =>
-      field.startsWith("|") ? matchesHashedHost(field, target) : matchesHostPatternList(field, target)
-    );
-
-    if (matched) {
+    if (knownHostsFieldMatches(hostField, host, port)) {
       return true;
     }
   }

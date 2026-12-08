@@ -251,6 +251,38 @@ jobs:
       }
     });
 
+    it("rejects an SFTP storage that sets both host_key and host_key_file", async () => {
+      process.env.UNI_BACKUPS_CONFIG_FILE = "/etc/uni-backups/config.yml";
+
+      const yamlContent = `
+storage:
+  sftp:
+    type: sftp
+    host: u123456.your-storagebox.de
+    port: 23
+    user: u123456
+    host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDrGmNsZoopunL77Xjju8BBzpppUVTuOib8gvnYmd4im
+    host_key_file: /run/secrets/storagebox_host_key
+
+jobs: {}
+`;
+
+      mockExistsSync.mockImplementation(
+        (path) => path === "/etc/uni-backups/config.yml" || path === "/run/secrets/storagebox_host_key"
+      );
+      mockReadFileSync.mockImplementation((path) => {
+        if (path === "/etc/uni-backups/config.yml") return yamlContent;
+        if (path === "/run/secrets/storagebox_host_key") {
+          return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDrGmNsZoopunL77Xjju8BBzpppUVTuOib8gvnYmd4im";
+        }
+        throw new Error(`Unexpected read: ${path}`);
+      });
+
+      const { loadConfig, resetConfigCache } = await import("../loader");
+      resetConfigCache();
+      expect(() => loadConfig()).toThrow("storage.sftp.host_key_file: set either host_key or host_key_file, not both");
+    });
+
     it("rejects an SFTP storage that sets both host_key and known_hosts_file", async () => {
       process.env.UNI_BACKUPS_CONFIG_FILE = "/etc/uni-backups/config.yml";
 

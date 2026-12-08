@@ -212,12 +212,12 @@ Pin the server's SSH host key so that ssh refuses to connect to anything else. S
 
 | Option | Value |
 |--------|-------|
-| `host_key` | One or more OpenSSH public key lines for the server, inline or as a block scalar. Bare keys (`ssh-ed25519 AAAA...`) and `ssh-keyscan` output lines (`[host]:23 ssh-ed25519 AAAA...`) are both accepted; the host field is ignored and the key is pinned to the storage's `host` and `port`. `host_key_file` reads the same content from a file. |
+| `host_key` | One or more OpenSSH public key lines for the server, inline or as a block scalar. Bare keys (`ssh-ed25519 AAAA...`) and `ssh-keyscan` output lines (`[host]:23 ssh-ed25519 AAAA...`) are both accepted. A line with a host field must name the storage's `host` and `port` (or the bare host), so a general known_hosts file cannot be used here. Keys are pinned to the storage's `host` and `port`. `host_key_file` reads the same content from a file; set one or the other. |
 | `known_hosts_file` | Path to an OpenSSH known_hosts file mounted into the container. Hashed entries and `@cert-authority` lines work as they do in ssh. The path must not contain spaces, quotes or backslashes. |
 
-Setting both is a configuration error. With either set, ssh runs with `StrictHostKeyChecking=yes` against that key alone; `host_key` is written to a private file (mode 0600) under `UNI_BACKUPS_TEMP_DIR/ssh`. Mount the file into the API container as well as the workers, as the API runs restic for snapshot listing and restores.
+Setting both is a configuration error. With either set, ssh runs with `StrictHostKeyChecking=yes` against that key alone, with DNS, `KnownHostsCommand` and system-wide known_hosts lookups disabled; `host_key` is written to a private file (mode 0600) under `UNI_BACKUPS_TEMP_DIR/ssh`. Mount the file into the API container as well as the workers, as the API runs restic for snapshot listing and restores.
 
-At start-up the API and workers log the pinned fingerprints, and fail if `host_key` is malformed or `known_hosts_file` cannot be read. They warn if `known_hosts_file` has no entry for the storage's host and port.
+At start-up the API and workers log the pinned fingerprints, and exit if `host_key` is malformed or names another host, or if `known_hosts_file` cannot be read. They warn if `known_hosts_file` has no entry for the storage's host and port.
 
 If neither is set, host keys are not verified, which leaves backup traffic open to a man-in-the-middle. The API and workers log a warning for each such storage at start-up. A future major release will require one of the two options.
 

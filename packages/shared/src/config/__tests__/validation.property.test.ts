@@ -41,9 +41,13 @@ const urlArb = fc.stringMatching(
   /^(https?:\/\/)([a-zA-Z0-9.-]+)(:[0-9]+)?(\/.*)?$/
 );
 
-const hostArb = fc.stringMatching(
-  /^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$|^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/
-);
+const hostArb = fc
+  .stringMatching(
+    /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$|^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/
+  )
+  .filter((host) => host.length <= 253);
+
+const sshUserArb = fc.stringMatching(/^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/);
 
 const retentionArb = fc.record({
   hourly: fc.option(fc.integer({min: 0, max: 1000}), { nil: undefined }),
@@ -81,7 +85,7 @@ describe("Storage Config Property-Based Tests", () => {
       fc.assert(
         fc.property(
           hostArb,
-          fc.string(),
+          sshUserArb,
           pathArb,
           fc.option(fc.integer({min: 1, max: 65535}), { nil: undefined }),
           (host, user, path, port) => {
@@ -107,7 +111,7 @@ describe("Storage Config Property-Based Tests", () => {
 
     it("should accept password_file alternative", () => {
       fc.assert(
-        fc.property(hostArb, fc.string(), pathArb, (host, user, path) => {
+        fc.property(hostArb, sshUserArb, pathArb, (host, user, path) => {
           const config = {
             type: "sftp" as const,
             host,
@@ -126,7 +130,7 @@ describe("Storage Config Property-Based Tests", () => {
 
     it("should accept key_file for SSH key auth", () => {
       fc.assert(
-        fc.property(hostArb, fc.string(), pathArb, (host, user, path) => {
+        fc.property(hostArb, sshUserArb, pathArb, (host, user, path) => {
           const config = {
             type: "sftp" as const,
             host,
@@ -142,29 +146,22 @@ describe("Storage Config Property-Based Tests", () => {
       );
     });
 
-    it("should accept empty host (schema is permissive)", () => {
-      // Schema doesn't validate for empty strings
-      const config = {
-        type: "sftp" as const,
-        host: "",
-        user: "user",
-      };
-      const result = SftpStorageSchema.parse(config);
-      expect(result.host).toBe("");
+    it("should reject an empty host", () => {
+      expect(SftpStorageSchema.safeParse({ type: "sftp", host: "", user: "user" }).success).toBe(false);
     });
 
-    it("should accept various host formats", () => {
-      // Schema accepts most host formats - validation is permissive
-      const hosts = ["valid.host.com", "invalid..host", ".invalid.host", "192.168.1.1"];
+    it("should accept host names and IP addresses", () => {
+      const hosts = ["valid.host.com", "u123456.your-storagebox.de", "sftp", "192.168.1.1", "2001:db8::1", "::1"];
       for (const host of hosts) {
-        const config = {
-          type: "sftp" as const,
-          host,
-          user: "user",
-        };
-        // Schema is permissive about host format
-        const result = SftpStorageSchema.parse(config);
+        const result = SftpStorageSchema.parse({ type: "sftp", host, user: "user" });
         expect(result.host).toBe(host);
+      }
+    });
+
+    it("should reject malformed hosts", () => {
+      const hosts = ["invalid..host", ".invalid.host", "-oProxyCommand=x", "host name", "[2001:db8::1]", "user@host"];
+      for (const host of hosts) {
+        expect(SftpStorageSchema.safeParse({ type: "sftp", host, user: "user" }).success).toBe(false);
       }
     });
 

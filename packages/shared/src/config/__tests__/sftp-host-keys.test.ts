@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
+  findHostKeyForOtherHost,
   formatKnownHostsEntries,
   knownHostsHasEntryFor,
   knownHostsHostPattern,
@@ -56,7 +57,7 @@ describe("parseHostKeys", () => {
     });
   });
 
-  it("accepts ssh-keyscan output, dropping the host field, comments and blank lines", () => {
+  it("accepts ssh-keyscan output, keeping the host field and skipping comments and blank lines", () => {
     const keyscan = [
       `# ${HOST}:23 SSH-2.0-OpenSSH_9.6`,
       `[${HOST}]:23 ssh-ed25519 ${ED25519_KEY}`,
@@ -67,9 +68,9 @@ describe("parseHostKeys", () => {
     const result = parseHostKeys(keyscan);
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.keys.map((key) => [key.type, key.fingerprint])).toEqual([
-        ["ssh-ed25519", ED25519_FINGERPRINT],
-        ["ecdsa-sha2-nistp256", ECDSA_FINGERPRINT],
+      expect(result.keys.map((key) => [key.type, key.fingerprint, key.hostField])).toEqual([
+        ["ssh-ed25519", ED25519_FINGERPRINT, `[${HOST}]:23`],
+        ["ecdsa-sha2-nistp256", ECDSA_FINGERPRINT, `[${HOST}]:23`],
       ]);
     }
   });
@@ -174,6 +175,50 @@ describe("known_hosts helpers", () => {
   });
 });
 
+describe("findHostKeyForOtherHost", () => {
+  function keysOf(value: string) {
+    const parsed = parseHostKeys(value);
+    if (!parsed.ok) throw new Error(parsed.error);
+    return parsed.keys;
+  }
+
+  it("accepts bare keys and lines for the storage's host and port", () => {
+    const keys = keysOf(
+      [
+        `ssh-ed25519 ${ED25519_KEY}`,
+        `[${HOST}]:23 ssh-ed25519 ${ED25519_KEY}`,
+        `${HOST} ecdsa-sha2-nistp256 ${ECDSA_KEY}`,
+        `[*.your-storagebox.de]:23 ssh-ed25519 ${ED25519_KEY}`,
+      ].join("\n")
+    );
+    expect(findHostKeyForOtherHost(keys, HOST, 23)).toBeUndefined();
+  });
+
+  it("checks hashed host fields", () => {
+    const keys = keysOf(HASHED_EXAMPLE_PORT_23);
+    expect(findHostKeyForOtherHost(keys, "example.com", 23)).toBeUndefined();
+    expect(findHostKeyForOtherHost(keys, HOST, 23)).toMatch(/^host_key is for "\|1\|/);
+  });
+
+  it("rejects a known_hosts file holding other hosts' keys", () => {
+    const keys = keysOf(
+      [
+        `[${HOST}]:23 ssh-ed25519 ${ED25519_KEY}`,
+        `github.com ssh-ed25519 ${ED25519_KEY}`,
+        `[other.your-storagebox.de]:23 ecdsa-sha2-nistp256 ${ECDSA_KEY}`,
+      ].join("\n")
+    );
+    expect(findHostKeyForOtherHost(keys, HOST, 23)).toBe(
+      `host_key line 2 is for "github.com", not [${HOST}]:23; remove lines for other hosts`
+    );
+  });
+
+  it("rejects a line for the same host on another port", () => {
+    const keys = keysOf(`[${HOST}]:2222 ssh-ed25519 ${ED25519_KEY}`);
+    expect(findHostKeyForOtherHost(keys, HOST, 23)).toMatch(/is for "\[.*\]:2222", not \[.*\]:23/);
+  });
+});
+
 describe("SFTP host key schema", () => {
   it("accepts host_key", () => {
     const result = SftpStorageSchema.parse(sftpStorage({ host_key: `ssh-ed25519 ${ED25519_KEY}` }));
@@ -233,6 +278,37 @@ describe("SFTP host key schema", () => {
     }
   });
 
+  it("rejects host_key lines for another host", () => {
+    const result = StorageConfigSchema.safeParse(
+      sftpStorage({ host_key: `[${HOST}]:23 ssh-ed25519 ${ED25519_KEY}\nevil.example ssh-ed25519 ${ED25519_KEY}` })
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.path).toEqual(["host_key"]);
+      expect(result.error.issues[0]?.message).toMatch(/line 2 is for "evil.example"/);
+    }
+  });
+
+  it("rejects unknown keys such as misspelt options", () => {
+    const result = StorageConfigSchema.safeParse({ ...sftpStorage(), known_host_file: "/run/secrets/known_hosts" });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.code).toBe("unrecognized_keys");
+      expect(result.error.issues[0]?.message).toContain("known_host_file");
+    }
+  });
+
+  it.each(["-oProxyCommand=touch /tmp/x", "u123456 -v", "u1'x", "a@b", "tab\tuser", ""])(
+    "rejects the user %j",
+    (user) => {
+      expect(SftpStorageSchema.safeParse(sftpStorage({ user })).success).toBe(false);
+    }
+  );
+
+  it.each(["u123456-sub1", "backup_user", "svc.backup"])("accepts the user %j", (user) => {
+    expect(SftpStorageSchema.parse(sftpStorage({ user })).user).toBe(user);
+  });
+
   it("still parses other storage types through the refined union", () => {
     expect(StorageConfigSchema.parse({ type: "local", path: "/backups" }).type).toBe("local");
   });
@@ -283,7 +359,13 @@ describe("SFTP command construction", () => {
       "-o",
       "GlobalKnownHostsFile=/dev/null",
       "-o",
+      "KnownHostsCommand=none",
+      "-o",
       "UpdateHostKeys=no",
+      "-o",
+      "VerifyHostKeyDNS=no",
+      "-o",
+      "CheckHostIP=no",
       `u123456@${HOST}`,
       "-s",
       "sftp",
@@ -337,10 +419,34 @@ describe("SFTP command construction", () => {
     expect(readFileSync(second, "utf-8")).toBe(`[${HOST}]:23 ssh-ed25519 ${ED25519_KEY}\n`);
   });
 
-  it("refuses a temp directory that restic cannot pass to ssh", () => {
+  it("refuses a temp directory that restic cannot pass to ssh without creating it", () => {
     const storage = sftpStorage({ host_key: `ssh-ed25519 ${ED25519_KEY}` });
     const spaced = `${tempDir}/with space`;
     expect(() => buildSftpCommand(storage, { tempDir: spaced })).toThrow(/UNI_BACKUPS_TEMP_DIR/);
+    expect(existsSync(spaced)).toBe(false);
+  });
+
+  it("refuses a known_hosts directory that is not a directory", () => {
+    writeFileSync(`${tempDir}/ssh`, "not a directory");
+    const storage = sftpStorage({ host_key: `ssh-ed25519 ${ED25519_KEY}` });
+    expect(() => buildSftpCommand(storage, { tempDir })).toThrow();
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a known_hosts directory that is a symlink", () => {
+    mkdirSync(`${tempDir}/elsewhere`);
+    symlinkSync(`${tempDir}/elsewhere`, `${tempDir}/ssh`);
+    const storage = sftpStorage({ host_key: `ssh-ed25519 ${ED25519_KEY}` });
+    expect(() => buildSftpCommand(storage, { tempDir })).toThrow(/is not a directory/);
+  });
+
+  it("refuses host_key lines for another host at build time", () => {
+    const storage = sftpStorage({ host_key: `github.com ssh-ed25519 ${ED25519_KEY}` });
+    expect(() => buildSftpCommand(storage, { tempDir })).toThrow(/is for "github.com"/);
+  });
+
+  it("refuses hosts and users that ssh could read as options", () => {
+    expect(() => buildSftpCommand(sftpStorage({ host: "-oProxyCommand=x" }), { tempDir })).toThrow(/not a valid host/);
+    expect(() => buildSftpCommand(sftpStorage({ user: "-oProxyCommand=x" }), { tempDir })).toThrow(/cannot be passed/);
   });
 
   it("refuses an invalid host_key or conflicting settings at build time", () => {
