@@ -171,6 +171,113 @@ jobs:
       }
     });
 
+    it("preserves SFTP known_hosts_file as a path passed to ssh", async () => {
+      process.env.UNI_BACKUPS_CONFIG_FILE = "/etc/uni-backups/config.yml";
+
+      const yamlContent = `
+storage:
+  sftp:
+    type: sftp
+    host: u123456.your-storagebox.de
+    port: 23
+    user: u123456
+    known_hosts_file: /run/secrets/storagebox_known_hosts
+    path: /backups
+
+jobs:
+  backup:
+    type: folder
+    source: /data
+    storage: sftp
+`;
+
+      mockExistsSync.mockImplementation((path) => path === "/etc/uni-backups/config.yml");
+      mockReadFileSync.mockImplementation((path) => {
+        if (path === "/etc/uni-backups/config.yml") return yamlContent;
+        throw new Error(`Unexpected read: ${path}`);
+      });
+
+      const { loadConfig, resetConfigCache } = await import("../loader");
+      resetConfigCache();
+      const config = loadConfig();
+
+      const storage = config.storage.get("sftp");
+      expect(storage?.type).toBe("sftp");
+      if (storage?.type === "sftp") {
+        expect(storage.known_hosts_file).toBe("/run/secrets/storagebox_known_hosts");
+        expect(storage.host_key).toBeUndefined();
+      }
+    });
+
+    it("reads SFTP host_key_file into host_key", async () => {
+      process.env.UNI_BACKUPS_CONFIG_FILE = "/etc/uni-backups/config.yml";
+      const keyLine =
+        "[u123456.your-storagebox.de]:23 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDrGmNsZoopunL77Xjju8BBzpppUVTuOib8gvnYmd4im";
+
+      const yamlContent = `
+storage:
+  sftp:
+    type: sftp
+    host: u123456.your-storagebox.de
+    port: 23
+    user: u123456
+    host_key_file: /run/secrets/storagebox_host_key
+    path: /backups
+
+jobs:
+  backup:
+    type: folder
+    source: /data
+    storage: sftp
+`;
+
+      mockExistsSync.mockImplementation(
+        (path) => path === "/etc/uni-backups/config.yml" || path === "/run/secrets/storagebox_host_key"
+      );
+      mockReadFileSync.mockImplementation((path) => {
+        if (path === "/etc/uni-backups/config.yml") return yamlContent;
+        if (path === "/run/secrets/storagebox_host_key") return `# ssh-keyscan output\n${keyLine}\n`;
+        throw new Error(`Unexpected read: ${path}`);
+      });
+
+      const { loadConfig, resetConfigCache } = await import("../loader");
+      resetConfigCache();
+      const config = loadConfig();
+
+      const storage = config.storage.get("sftp");
+      expect(storage?.type).toBe("sftp");
+      if (storage?.type === "sftp") {
+        expect(storage.host_key).toBe(`# ssh-keyscan output\n${keyLine}`);
+      }
+    });
+
+    it("rejects an SFTP storage that sets both host_key and known_hosts_file", async () => {
+      process.env.UNI_BACKUPS_CONFIG_FILE = "/etc/uni-backups/config.yml";
+
+      const yamlContent = `
+storage:
+  sftp:
+    type: sftp
+    host: u123456.your-storagebox.de
+    port: 23
+    user: u123456
+    host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDrGmNsZoopunL77Xjju8BBzpppUVTuOib8gvnYmd4im
+    known_hosts_file: /run/secrets/storagebox_known_hosts
+
+jobs: {}
+`;
+
+      mockExistsSync.mockImplementation((path) => path === "/etc/uni-backups/config.yml");
+      mockReadFileSync.mockImplementation((path) => {
+        if (path === "/etc/uni-backups/config.yml") return yamlContent;
+        throw new Error(`Unexpected read: ${path}`);
+      });
+
+      const { loadConfig, resetConfigCache } = await import("../loader");
+      resetConfigCache();
+      expect(() => loadConfig()).toThrow(/either host_key or known_hosts_file/);
+    });
+
     it("warns when config file not found", async () => {
       process.env.UNI_BACKUPS_CONFIG_FILE = "/nonexistent/config.yml";
       mockExistsSync.mockReturnValue(false);

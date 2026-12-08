@@ -262,6 +262,59 @@ describe("Restic Service", () => {
       expect(env.__SFTP_PASSWORD).toBeUndefined();
     });
 
+    it("disables host key checking when no host key is pinned", () => {
+      const storage: StorageConfig = {
+        type: "sftp",
+        host: "u123456.your-storagebox.de",
+        port: 23,
+        user: "u123456",
+        path: "/backups",
+        key_file: "/run/secrets/id_ed25519",
+      };
+
+      const env = buildResticEnv(storage, "restic-password");
+
+      expect(env.__SFTP_COMMAND).toBe(
+        "ssh -p 23 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null " +
+          "-i '/run/secrets/id_ed25519' u123456@u123456.your-storagebox.de -s sftp"
+      );
+    });
+
+    it("enforces host key checking against known_hosts_file", () => {
+      const storage: StorageConfig = {
+        type: "sftp",
+        host: "u123456.your-storagebox.de",
+        port: 23,
+        user: "u123456",
+        path: "/backups",
+        key_file: "/run/secrets/id_ed25519",
+        known_hosts_file: "/run/secrets/storagebox_known_hosts",
+      };
+
+      const env = buildResticEnv(storage, "restic-password");
+
+      expect(env.__SFTP_COMMAND).toBe(
+        "ssh -p 23 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/run/secrets/storagebox_known_hosts " +
+          "-o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no " +
+          "-i '/run/secrets/id_ed25519' u123456@u123456.your-storagebox.de -s sftp"
+      );
+      expect(env.__SFTP_COMMAND).not.toContain("StrictHostKeyChecking=no");
+    });
+
+    it("rejects an SFTP storage that sets both host_key and known_hosts_file", () => {
+      const storage: StorageConfig = {
+        type: "sftp",
+        host: "u123456.your-storagebox.de",
+        port: 23,
+        user: "u123456",
+        path: "/backups",
+        host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDrGmNsZoopunL77Xjju8BBzpppUVTuOib8gvnYmd4im",
+        known_hosts_file: "/run/secrets/storagebox_known_hosts",
+      };
+
+      expect(() => buildResticEnv(storage, "restic-password")).toThrow(/not both/);
+    });
+
     it("sets SFTP command without password when no SFTP credentials are provided", () => {
       const storage: StorageConfig = {
         type: "sftp",

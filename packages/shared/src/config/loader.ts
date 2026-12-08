@@ -12,6 +12,9 @@ import { getConfigFilePath, getResticPassword, getResticCacheDir, readSecretFile
 
 const SECRET_JOB_FIELDS = ["password"] as const;
 
+// SFTP fields whose value is a path handed to ssh, not a pointer to a file holding a secret.
+const PATH_FIELDS: ReadonlySet<string> = new Set(["key_file", "known_hosts_file"]);
+
 function loadConfigFile(filePath: string): {
   storage: Map<string, StorageConfig>;
   jobs: Map<string, JobConfig>;
@@ -28,9 +31,7 @@ function loadConfigFile(filePath: string): {
     const resolved: Record<string, unknown> = {};
 
     for (const [key, value] of Object.entries(obj)) {
-      // key_file in SFTP storage is a path to the SSH private key itself,
-      // not a pointer to another file that stores a secret.
-      if (key.endsWith("_file") && key !== "key_file" && typeof value === "string") {
+      if (key.endsWith("_file") && !PATH_FIELDS.has(key) && typeof value === "string") {
         const baseProp = key.slice(0, -5);
         resolved[baseProp] = readSecretFile(value);
       } else if (typeof value === "object" && value !== null && !Array.isArray(value)) {

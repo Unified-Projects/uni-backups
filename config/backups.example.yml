@@ -7,8 +7,15 @@ storage:
   hetzner-box:
     type: sftp
     host: uXXXXXX.your-storagebox.de
-    port: 22
+    port: 23
     user: uXXXXXX
+    # Pin the server host key (see docs/DEPLOYMENT.md, "Host key verification").
+    # Without host_key or known_hosts_file, host keys are not verified.
+    #   ssh-keyscan -p 23 -t ed25519 uXXXXXX.your-storagebox.de > secrets/storagebox_known_hosts
+    #   ssh-keygen -lf secrets/storagebox_known_hosts
+    #   (expect SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM)
+    # known_hosts_file: /run/secrets/storagebox_known_hosts
+    # host_key: "[uXXXXXX.your-storagebox.de]:23 ssh-ed25519 AAAA..."
     # Option 1: SSH private key path (recommended)
     # key_file: /run/secrets/storagebox_id_ed25519
     # Option 2: password auth

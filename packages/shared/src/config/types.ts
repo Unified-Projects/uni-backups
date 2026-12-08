@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseHostKeys, SFTP_HOST_KEY_CONFLICT_MESSAGE, SSH_OPTION_PATH_PATTERN } from "./ssh-host-keys";
 
 export const StorageType = z.enum(["sftp", "s3", "rest", "local", "rclone"]);
 export type StorageType = z.infer<typeof StorageType>;
@@ -18,6 +19,22 @@ export const SftpStorageSchema = z.object({
   password_file: z.string().optional(),
   key_file: z.string().optional(),
   path: z.string().default("/"),
+  // One or more OpenSSH public key lines for the server; written to a private known_hosts file
+  host_key: z
+    .string()
+    .superRefine((value, ctx) => {
+      const parsed = parseHostKeys(value);
+      if (!parsed.ok) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: parsed.error });
+      }
+    })
+    .optional(),
+  // Path to an OpenSSH known_hosts file mounted into the container
+  known_hosts_file: z
+    .string()
+    .min(1)
+    .regex(SSH_OPTION_PATH_PATTERN, "known_hosts_file must be a path without spaces, quotes or backslashes")
+    .optional(),
 }).merge(ResticStorageMixin);
 
 export const S3StorageSchema = z.object({
@@ -53,13 +70,23 @@ export const RCloneStorageSchema = z.object({
   config: z.record(z.string(), z.string()).optional(),
 }).merge(ResticStorageMixin);
 
-export const StorageConfigSchema = z.discriminatedUnion("type", [
-  SftpStorageSchema,
-  S3StorageSchema,
-  RestStorageSchema,
-  LocalStorageSchema,
-  RCloneStorageSchema,
-]);
+export const StorageConfigSchema = z
+  .discriminatedUnion("type", [
+    SftpStorageSchema,
+    S3StorageSchema,
+    RestStorageSchema,
+    LocalStorageSchema,
+    RCloneStorageSchema,
+  ])
+  .superRefine((storage, ctx) => {
+    if (storage.type === "sftp" && storage.host_key !== undefined && storage.known_hosts_file !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["known_hosts_file"],
+        message: SFTP_HOST_KEY_CONFLICT_MESSAGE,
+      });
+    }
+  });
 
 export type StorageConfig = z.infer<typeof StorageConfigSchema>;
 export type SftpStorage = z.infer<typeof SftpStorageSchema>;

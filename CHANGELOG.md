@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- SFTP storage can pin the server's SSH host key with `host_key` (OpenSSH public key lines, or `host_key_file`) or `known_hosts_file` (a mounted known_hosts file). When either is set, ssh runs with `StrictHostKeyChecking=yes` against that key alone
+- The API and workers log the pinned fingerprints at start-up and fail on a malformed `host_key`, an unreadable `known_hosts_file`, or both options set on one storage
+
+### Deprecated
+
+- SFTP storage without `host_key` or `known_hosts_file` still connects without verifying the host key and now logs a warning at start-up. A future major release will require one of the two options
+
 ## [0.2.3] - 2026-10-23
 
 ### Security

@@ -206,6 +206,61 @@ storage:
     restic_password_file: /run/secrets/restic_password
 ```
 
+##### Host key verification
+
+Pin the server's SSH host key so that ssh refuses to connect to anything else. Set one of these on the storage entry:
+
+| Option | Value |
+|--------|-------|
+| `host_key` | One or more OpenSSH public key lines for the server, inline or as a block scalar. Bare keys (`ssh-ed25519 AAAA...`) and `ssh-keyscan` output lines (`[host]:23 ssh-ed25519 AAAA...`) are both accepted; the host field is ignored and the key is pinned to the storage's `host` and `port`. `host_key_file` reads the same content from a file. |
+| `known_hosts_file` | Path to an OpenSSH known_hosts file mounted into the container. Hashed entries and `@cert-authority` lines work as they do in ssh. The path must not contain spaces, quotes or backslashes. |
+
+Setting both is a configuration error. With either set, ssh runs with `StrictHostKeyChecking=yes` against that key alone; `host_key` is written to a private file (mode 0600) under `UNI_BACKUPS_TEMP_DIR/ssh`. Mount the file into the API container as well as the workers, as the API runs restic for snapshot listing and restores.
+
+At start-up the API and workers log the pinned fingerprints, and fail if `host_key` is malformed or `known_hosts_file` cannot be read. They warn if `known_hosts_file` has no entry for the storage's host and port.
+
+If neither is set, host keys are not verified, which leaves backup traffic open to a man-in-the-middle. The API and workers log a warning for each such storage at start-up. A future major release will require one of the two options.
+
+Hetzner Storage Box example. The Storage Box serves SFTP with SSH keys on port 23, so known_hosts entries take the form `[uXXXXXX.your-storagebox.de]:23`. Fetch the ED25519 key and check its fingerprint against the one Hetzner publishes, `SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM`:
+
+```bash
+ssh-keyscan -p 23 -t ed25519 uXXXXXX.your-storagebox.de > secrets/storagebox_known_hosts
+ssh-keygen -lf secrets/storagebox_known_hosts
+# 256 SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM [uXXXXXX.your-storagebox.de]:23 (ED25519)
+```
+
+Do not use the key if the fingerprint differs. Then either paste the key line into the config:
+
+```yaml
+storage:
+  hetzner:
+    type: sftp
+    host: uXXXXXX.your-storagebox.de
+    port: 23
+    user: uXXXXXX
+    key_file: /run/secrets/storagebox_id_ed25519
+    host_key: "[uXXXXXX.your-storagebox.de]:23 ssh-ed25519 AAAA..."
+    path: /backups
+    restic_password_file: /run/secrets/restic_password
+```
+
+or mount the file and point at it:
+
+```yaml
+storage:
+  hetzner:
+    type: sftp
+    host: uXXXXXX.your-storagebox.de
+    port: 23
+    user: uXXXXXX
+    key_file: /run/secrets/storagebox_id_ed25519
+    known_hosts_file: /run/secrets/storagebox_known_hosts
+    path: /backups
+    restic_password_file: /run/secrets/restic_password
+```
+
+A fingerprint alone cannot be used as `host_key`: ssh needs the full public key to verify the server.
+
 ---
 
 #### S3 / S3-Compatible (AWS, Hetzner Object Storage, MinIO, Backblaze B2)
@@ -500,6 +555,8 @@ secrets:
     file: ./secrets/pg_password.txt
   storagebox_id_ed25519:
     file: ./secrets/storagebox_id_ed25519
+  storagebox_known_hosts:
+    file: ./secrets/storagebox_known_hosts
 
 services:
   worker:
@@ -507,6 +564,7 @@ services:
       - restic_password
       - pg_password
       - storagebox_id_ed25519
+      - storagebox_known_hosts
 ```
 
 In config:
@@ -514,6 +572,7 @@ In config:
 storage:
   hetzner:
     key_file: /run/secrets/storagebox_id_ed25519
+    known_hosts_file: /run/secrets/storagebox_known_hosts
     restic_password_file: /run/secrets/restic_password
 
 jobs:
@@ -635,6 +694,9 @@ First backup to a new repo auto-initializes it. Check worker logs for errors.
 
 ### Network issues with SFTP/S3/rclone
 The worker needs outbound access on the relevant ports. Check firewall rules and DNS.
+
+### SFTP "Host key verification failed" or "REMOTE HOST IDENTIFICATION HAS CHANGED"
+The server presented a key that does not match `host_key` or `known_hosts_file`. Check the `port` matches the one the key was scanned on, and re-run `ssh-keyscan` and `ssh-keygen -lf` as described under [Host key verification](#host-key-verification). Only update the pin once the new fingerprint matches the one your provider publishes.
 
 ### RClone not found
 The worker image must have `rclone` installed. Check with `docker exec <worker> rclone version`.
