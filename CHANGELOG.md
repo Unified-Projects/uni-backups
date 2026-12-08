@@ -7,20 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
+## [0.2.4] - 2026-12-08
 
-- SFTP storage can pin the server's SSH host key with `host_key` (OpenSSH public key lines, or `host_key_file`) or `known_hosts_file` (a mounted known_hosts file). When either is set, ssh runs with `StrictHostKeyChecking=yes` against that key alone
+### Added
+
+- SFTP storage can verify the server's SSH host key with `host_key` (OpenSSH public key lines, or `host_key_file`) or `known_hosts_file` (a mounted known_hosts file). When either is set, ssh runs with `StrictHostKeyChecking=yes` against that key alone, with `KnownHostsCommand=none`, `VerifyHostKeyDNS=no` and `CheckHostIP=no`
 - The API and workers log the pinned fingerprints at start-up and exit on a malformed `host_key`, a `host_key` line for another host, an unreadable `known_hosts_file`, or both options set on one storage
-- SFTP `host` must be a DNS name or IP address, and `user` must not start with `-` or contain whitespace, control characters, quotes, backslashes or `@`
 
 ### Changed
 
+- SFTP `host` must be a DNS name or IP address, and `user` must not start with `-` or contain whitespace, control characters, quotes, backslashes or `@`
 - SFTP storage entries reject unknown keys, so a misspelt option such as `known_host_file` is a configuration error
 - The API now exits at start-up when the configuration cannot be loaded, as the workers already did
-
-### Deprecated
-
-- SFTP storage without `host_key` or `known_hosts_file` still connects without verifying the host key and now logs a warning at start-up. A future major release will require one of the two options
+- SFTP storage without `host_key` or `known_hosts_file` still connects without verifying the host key and logs a warning at start-up. A future major release will require one of the two options
 
 ## [0.2.3] - 2026-10-23
 
